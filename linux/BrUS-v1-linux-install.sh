@@ -613,9 +613,121 @@ check_legacy_xcompose() {
 # ==============================================================================
 # Ativação por DE / WM
 # ==============================================================================
+find_hyprland_config() {
+    HYPR_MAIN_CONF=""
+    HYPR_CONF_DIR=""
+    HYPR_CONF_TYPE=""
+
+    local candidate=""
+
+    # 1º: Variável de ambiente HYPRLAND_CONFIG
+    if [ -n "${HYPRLAND_CONFIG:-}" ] && [ -f "$HYPRLAND_CONFIG" ]; then
+        HYPR_MAIN_CONF="$HYPRLAND_CONFIG"
+        HYPR_CONF_DIR="$(dirname -- "$HYPR_MAIN_CONF")"
+        if [[ "$HYPR_MAIN_CONF" == *.lua ]]; then
+            HYPR_CONF_TYPE="lua"
+        else
+            HYPR_CONF_TYPE="conf"
+        fi
+        info "Configuração do Hyprland detectada via HYPRLAND_CONFIG: $HYPR_MAIN_CONF"
+        return 0
+    fi
+
+    # 2º: Argumento -c / --config do processo Hyprland em execução
+    if command -v pgrep >/dev/null 2>&1; then
+        local pid arg prev_is_cfg=""
+        for pid in $(pgrep -x Hyprland 2>/dev/null || true); do
+            [ -r "/proc/$pid/cmdline" ] || continue
+            prev_is_cfg=""
+            while IFS= read -r -d '' arg; do
+                if [ -n "$prev_is_cfg" ]; then
+                    candidate="$arg"
+                    break
+                fi
+                case "$arg" in
+                    -c|--config)
+                        prev_is_cfg=1
+                        ;;
+                    --config=*)
+                        candidate="${arg#--config=}"
+                        break
+                        ;;
+                esac
+            done < "/proc/$pid/cmdline"
+            if [ -n "$candidate" ]; then
+                candidate="${candidate/#\~/$HOME}"
+                if [ -f "$candidate" ]; then
+                    HYPR_MAIN_CONF="$candidate"
+                    HYPR_CONF_DIR="$(dirname -- "$HYPR_MAIN_CONF")"
+                    if [[ "$HYPR_MAIN_CONF" == *.lua ]]; then
+                        HYPR_CONF_TYPE="lua"
+                    else
+                        HYPR_CONF_TYPE="conf"
+                    fi
+                    info "Configuração do Hyprland detectada via processo ativo: $HYPR_MAIN_CONF"
+                    return 0
+                fi
+                candidate=""
+            fi
+        done
+    fi
+
+    # 3º: Diretório padrão (~/.config/hypr ou $XDG_CONFIG_HOME/hypr)
+    local default_dir="${XDG_CONFIG_HOME:-$HOME/.config}/hypr"
+    if [ -f "$default_dir/hyprland.lua" ]; then
+        HYPR_MAIN_CONF="$default_dir/hyprland.lua"
+        HYPR_CONF_DIR="$default_dir"
+        HYPR_CONF_TYPE="lua"
+        return 0
+    elif [ -f "$default_dir/hyprland.conf" ]; then
+        HYPR_MAIN_CONF="$default_dir/hyprland.conf"
+        HYPR_CONF_DIR="$default_dir"
+        HYPR_CONF_TYPE="conf"
+        return 0
+    elif [ -d "$default_dir" ]; then
+        candidate="$(grep -RlE '^[[:space:]]*kb_layout[[:space:]]*=' "$default_dir" --include='*.lua' 2>/dev/null | head -n 1 || true)"
+        if [ -n "$candidate" ]; then
+            HYPR_MAIN_CONF="$candidate"
+            HYPR_CONF_DIR="$default_dir"
+            HYPR_CONF_TYPE="lua"
+            return 0
+        fi
+        candidate="$(grep -RlE '^[[:space:]]*kb_layout[[:space:]]*=' "$default_dir" --include='*.conf' 2>/dev/null | head -n 1 || true)"
+        if [ -n "$candidate" ]; then
+            HYPR_MAIN_CONF="$candidate"
+            HYPR_CONF_DIR="$default_dir"
+            HYPR_CONF_TYPE="conf"
+            return 0
+        fi
+    fi
+
+    # 4º: Busca automática em $HOME (ex.: dotfiles fora da pasta padrão)
+    candidate="$(find "$HOME" -maxdepth 4 \
+        \( -name .git -o -name node_modules -o -name .cache -o -name .cargo -o -name .npm -o -name .venv -o -name venv -o -path '*/.local/share/Trash' \) -prune -o \
+        \( \( -type f -o -type l \) -name 'hyprland.lua' -print \) 2>/dev/null | head -n 1 || true)"
+    if [ -n "$candidate" ]; then
+        HYPR_MAIN_CONF="$candidate"
+        HYPR_CONF_DIR="$(dirname -- "$HYPR_MAIN_CONF")"
+        HYPR_CONF_TYPE="lua"
+        info "Configuração do Hyprland encontrada em: $HYPR_MAIN_CONF"
+        return 0
+    fi
+
+    candidate="$(find "$HOME" -maxdepth 4 \
+        \( -name .git -o -name node_modules -o -name .cache -o -name .cargo -o -name .npm -o -name .venv -o -name venv -o -path '*/.local/share/Trash' \) -prune -o \
+        \( \( -type f -o -type l \) -name 'hyprland.conf' -print \) 2>/dev/null | head -n 1 || true)"
+    if [ -n "$candidate" ]; then
+        HYPR_MAIN_CONF="$candidate"
+        HYPR_CONF_DIR="$(dirname -- "$HYPR_MAIN_CONF")"
+        HYPR_CONF_TYPE="conf"
+        info "Configuração do Hyprland encontrada em: $HYPR_MAIN_CONF"
+        return 0
+    fi
+
+    return 1
+}
+
 activate_hyprland() {
-    local hypr_dir="${XDG_CONFIG_HOME:-$HOME/.config}/hypr"
-    local main_conf="$hypr_dir/hyprland.conf"
     local live_ok=false
 
     if [ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ] && command -v hyprctl >/dev/null 2>&1; then
@@ -626,60 +738,126 @@ activate_hyprland() {
         fi
     fi
 
-    local target_files=()
-    if [ -d "$hypr_dir" ]; then
-        while IFS= read -r f; do
-            target_files+=("$f")
-        done < <(grep -rlE '^[[:space:]]*kb_layout[[:space:]]*=' "$hypr_dir" --include='*.conf' 2>/dev/null || true)
-    fi
+    local HYPR_MAIN_CONF="" HYPR_CONF_DIR="" HYPR_CONF_TYPE=""
+    find_hyprland_config || true
 
-    if [ "${#target_files[@]}" -gt 0 ]; then
-        local f
-        for f in "${target_files[@]}"; do
-            if [ ! -f "${f}.bak" ]; then
-                cp "$f" "${f}.bak"
-            fi
-            awk '
-                /^[[:space:]]*kb_layout[[:space:]]*=/ {
-                    match($0, /^[[:space:]]*/)
-                    indent = substr($0, RSTART, RLENGTH)
-                    print indent "kb_layout = brus"
-                    next
-                }
-                /^[[:space:]]*kb_variant[[:space:]]*=/ {
-                    match($0, /^[[:space:]]*/)
-                    indent = substr($0, RSTART, RLENGTH)
-                    print indent "kb_variant ="
-                    next
-                }
-                { print }
-            ' "$f" > "$TMP_DIR/hypr_edit.conf"
-            cp "$TMP_DIR/hypr_edit.conf" "$f"
-            ok "Configuração Hyprland atualizada em $f (backup em ${f}.bak)"
-        done
-    elif [ -f "$main_conf" ]; then
-        if [ ! -f "${main_conf}.bak" ]; then
-            cp "$main_conf" "${main_conf}.bak"
+    local target_files=()
+    local f=""
+
+    if [ "$HYPR_CONF_TYPE" = "lua" ]; then
+        if [ -d "$HYPR_CONF_DIR" ]; then
+            while IFS= read -r f; do
+                target_files+=("$f")
+            done < <(grep -RlE '^[[:space:]]*kb_layout[[:space:]]*=' "$HYPR_CONF_DIR" --include='*.lua' 2>/dev/null || true)
         fi
-        cat >> "$main_conf" << 'EOF'
+
+        if [ "${#target_files[@]}" -gt 0 ]; then
+            for f in "${target_files[@]}"; do
+                if [ ! -f "${f}.bak" ]; then
+                    cp "$f" "${f}.bak"
+                fi
+                awk '
+                    /^[[:space:]]*kb_layout[[:space:]]*=/ {
+                        match($0, /^[[:space:]]*/)
+                        indent = substr($0, RSTART, RLENGTH)
+                        print indent "kb_layout = \"brus\","
+                        next
+                    }
+                    /^[[:space:]]*kb_variant[[:space:]]*=/ {
+                        match($0, /^[[:space:]]*/)
+                        indent = substr($0, RSTART, RLENGTH)
+                        print indent "kb_variant = \"\","
+                        next
+                    }
+                    { print }
+                ' "$f" > "$TMP_DIR/hypr_edit.lua"
+                cp "$TMP_DIR/hypr_edit.lua" "$f"
+                ok "Configuração Hyprland (Lua) atualizada em $f (backup em ${f}.bak)"
+            done
+        else
+            if [ ! -f "${HYPR_MAIN_CONF}.bak" ]; then
+                cp "$HYPR_MAIN_CONF" "${HYPR_MAIN_CONF}.bak"
+            fi
+            cat >> "$HYPR_MAIN_CONF" << 'EOF'
+
+-- Adicionado pelo instalador BrUS
+hl.config({
+    input = {
+        kb_layout = "brus",
+        kb_variant = "",
+    },
+})
+EOF
+            ok "Bloco hl.config({ input = { kb_layout = \"brus\" } }) adicionado ao final de $HYPR_MAIN_CONF"
+        fi
+
+        if [ -d "$HYPR_CONF_DIR" ] && grep -RqE 'GTK_IM_MODULE[[:space:],="]+xim|QT_IM_MODULE[[:space:],="]+xim|XCOMPOSEFILE' "$HYPR_CONF_DIR" --include='*.lua' 2>/dev/null; then
+            warn "Variáveis antigas de XCompose/XIM (GTK_IM_MODULE=xim, QT_IM_MODULE=xim ou XCOMPOSEFILE) ainda estão no seu config Lua do Hyprland."
+            info "Recomendamos removê-las de $HYPR_CONF_DIR/*.lua, pois o BrUS não utiliza mais XCompose."
+        fi
+    elif [ "$HYPR_CONF_TYPE" = "conf" ]; then
+        if [ -d "$HYPR_CONF_DIR" ]; then
+            while IFS= read -r f; do
+                target_files+=("$f")
+            done < <(grep -RlE '^[[:space:]]*kb_layout[[:space:]]*=' "$HYPR_CONF_DIR" --include='*.conf' 2>/dev/null || true)
+        fi
+
+        if [ "${#target_files[@]}" -gt 0 ]; then
+            for f in "${target_files[@]}"; do
+                if [ ! -f "${f}.bak" ]; then
+                    cp "$f" "${f}.bak"
+                fi
+                awk '
+                    /^[[:space:]]*kb_layout[[:space:]]*=/ {
+                        match($0, /^[[:space:]]*/)
+                        indent = substr($0, RSTART, RLENGTH)
+                        print indent "kb_layout = brus"
+                        next
+                    }
+                    /^[[:space:]]*kb_variant[[:space:]]*=/ {
+                        match($0, /^[[:space:]]*/)
+                        indent = substr($0, RSTART, RLENGTH)
+                        print indent "kb_variant ="
+                        next
+                    }
+                    { print }
+                ' "$f" > "$TMP_DIR/hypr_edit.conf"
+                cp "$TMP_DIR/hypr_edit.conf" "$f"
+                ok "Configuração Hyprland atualizada em $f (backup em ${f}.bak)"
+            done
+        else
+            if [ ! -f "${HYPR_MAIN_CONF}.bak" ]; then
+                cp "$HYPR_MAIN_CONF" "${HYPR_MAIN_CONF}.bak"
+            fi
+            cat >> "$HYPR_MAIN_CONF" << 'EOF'
 
 # Adicionado pelo instalador BrUS
 input {
     kb_layout = brus
 }
 EOF
-        ok "Bloco input { kb_layout = brus } adicionado ao final de $main_conf"
+            ok "Bloco input { kb_layout = brus } adicionado ao final de $HYPR_MAIN_CONF"
+        fi
+
+        if [ -d "$HYPR_CONF_DIR" ] && grep -RqE 'GTK_IM_MODULE[[:space:],="]+xim|QT_IM_MODULE[[:space:],="]+xim|XCOMPOSEFILE' "$HYPR_CONF_DIR" --include='*.conf' 2>/dev/null; then
+            warn "Variáveis antigas de XCompose/XIM (GTK_IM_MODULE=xim, QT_IM_MODULE=xim ou XCOMPOSEFILE) ainda estão no seu config do Hyprland."
+            info "Recomendamos removê-las de $HYPR_CONF_DIR/*.conf, pois o BrUS não utiliza mais XCompose."
+        fi
     else
-        warn "Arquivo $main_conf não encontrado. Adicione manualmente ao seu config do Hyprland:"
+        warn "Nenhum arquivo de configuração do Hyprland (hyprland.lua ou hyprland.conf) foi encontrado."
+        echo "Adicione manualmente ao seu config:"
+        echo ""
+        echo "  # Hyprland Lua (hyprland.lua):"
+        echo "  hl.config({"
+        echo "      input = {"
+        echo "          kb_layout = \"brus\","
+        echo "      },"
+        echo "  })"
+        echo ""
+        echo "  # Hyprland legado (hyprland.conf):"
         echo "  input {"
         echo "      kb_layout = brus"
         echo "  }"
-    fi
-
-    # Avisa sobre env vars obsoletas de XCompose no Hyprland
-    if [ -d "$hypr_dir" ] && grep -rqE 'GTK_IM_MODULE[[:space:]]*,[[:space:]]*xim|QT_IM_MODULE[[:space:]]*,[[:space:]]*xim|XCOMPOSEFILE' "$hypr_dir" --include='*.conf' 2>/dev/null; then
-        warn "Variáveis antigas de XCompose/XIM (GTK_IM_MODULE=xim, QT_IM_MODULE=xim ou XCOMPOSEFILE) ainda estão no seu config do Hyprland."
-        info "Recomendamos removê-las de ~/.config/hypr/*.conf, pois o BrUS não utiliza mais XCompose."
     fi
 
     if [ "$live_ok" = false ]; then
