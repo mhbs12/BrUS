@@ -31,8 +31,6 @@ O **BrUS** é um layout de teclado customizado, focado em usuários de **teclado
 | **Acentos Diretos** | Digite `á`, `é`, `ç`, `ã`, `õ` diretamente com `AltGr + tecla` - **sem teclas mortas!** |
 | **`'` e `"` NÃO são dead keys** | Diferente do US International, aspas simples e duplas funcionam normalmente - essencial para programação! |
 | **Símbolos na Home Row** | Acesse `+ - = _ ( ) ~` sem mover as mãos da posição inicial com `AltGr + F/G/H/J/K/L/X` |
-| **Camada Numérica** | Números na home row com `AltGr+Space` → perfeito para teclados 60% sem numpad |
-| **ESC e Backspace acessíveis** | `AltGr+Space → Q` para DEL, `AltGr+Space → W` para Backspace |
 
 ### ✨ Características Principais
 
@@ -116,6 +114,17 @@ Execute o seguinte comando no terminal:
 ```bash
 bash -c "$(curl -fsSL https://raw.githubusercontent.com/mhbs12/BrUS/main/linux/BrUS-v1-linux-install.sh)"
 ```
+
+O instalador detecta automaticamente sua **distribuição Linux** (incluindo distros imutáveis e NixOS), **servidor gráfico** (Wayland ou X11) e **Desktop Environment / Window Manager** (Hyprland, KDE Plasma, GNOME, Sway, Niri, COSMIC, XFCE, Cinnamon, MATE, i3, entre outros) para instalar e ativar o layout XKB `brus` diretamente — sem depender de `XCompose`.
+
+### Opções do Instalador
+
+| Flag | Descrição |
+|------|-----------|
+| `--user-only` | Instala apenas em `~/.config/xkb` (sem `sudo`) |
+| `-y`, `--yes` | Modo não-interativo (aceita padrões e ativa automaticamente) |
+| `--uninstall` | Remove o layout BrUS (usuário, sistema e scripts de autostart) |
+| `-h`, `--help` | Exibe a ajuda de uso |
 
 ---
 
@@ -298,53 +307,6 @@ As teclas mortas permitem criar caracteres acentuados pressionando primeiro o ac
 
 ---
 
-## 🔢 Camada Numérica (AltGr + Space) (Somente para Linux, feito com XCompose)
-
-Uma característica especial do BrUS é a camada numérica ativada por `AltGr + Space`. Pressione `AltGr + Space` (dead key) e depois a tecla desejada:
-
-### Números na Home Row
-
-```
-┌───────────────────────────────────────────────────────────────┐
-│                    CAMADA NUMÉRICA                            │
-│                                                               │
-│   q=DEL   w=BS   e=!   r=@   t=#   y=$   u=%   i=^   o=&   p=*│
-│                                                               │
-│   a=1     s=2    d=3   f=4   g=5   h=6   j=7   k=8   l=9   ;=0│
-│                                                               │
-└───────────────────────────────────────────────────────────────┘
-```
-
-| Sequência | Resultado | Descrição |
-|-----------|-----------|-----------|
-| `AltGr+Space` → `a` | 1 | Número 1 |
-| `AltGr+Space` → `s` | 2 | Número 2 |
-| `AltGr+Space` → `d` | 3 | Número 3 |
-| `AltGr+Space` → `f` | 4 | Número 4 |
-| `AltGr+Space` → `g` | 5 | Número 5 |
-| `AltGr+Space` → `h` | 6 | Número 6 |
-| `AltGr+Space` → `j` | 7 | Número 7 |
-| `AltGr+Space` → `k` | 8 | Número 8 |
-| `AltGr+Space` → `l` | 9 | Número 9 |
-| `AltGr+Space` → `;` | 0 | Número 0 |
-
-### Símbolos na Top Row
-
-| Sequência | Resultado | Descrição |
-|-----------|-----------|-----------|
-| `AltGr+Space` → `q` | DEL | Delete |
-| `AltGr+Space` → `w` | BS | Backspace |
-| `AltGr+Space` → `e` | ! | Exclamação |
-| `AltGr+Space` → `r` | @ | Arroba |
-| `AltGr+Space` → `t` | # | Hash/Cerquilha |
-| `AltGr+Space` → `y` | $ | Cifrão |
-| `AltGr+Space` → `u` | % | Porcentagem |
-| `AltGr+Space` → `i` | ^ | Circunflexo |
-| `AltGr+Space` → `o` | & | E comercial |
-| `AltGr+Space` → `p` | * | Asterisco |
-
----
-
 ## 💡 Exemplos de Uso
 
 ### Escrevendo em Português
@@ -381,7 +343,6 @@ print("© 2025 Empresa®")  # © com AltGr+V, ® com AltGr+R
 | Acentos diretos | ✅ | ✅ | ❌ |
 | `'` e `"` normais (não dead keys) | ✅ | ✅ | ❌ |
 | Dead keys | ✅ | ✅ | ✅ |
-| Camada numérica | ✅ | ❌ | ❌ |
 | Símbolos na home row | ✅ | ❌ | ❌ |
 | Cedilha fácil | ✅ | ✅ | ❌ |
 | Ideal para 60% | ✅ | ❌ | ✅ |

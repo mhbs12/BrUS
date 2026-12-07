@@ -12,8 +12,8 @@ xkb_symbols "basic" {
     // --- Definindo o comportamento das teclas ---
 
     // Fileira dos Números
-    // AltGr+Grave (TLDE) usa dead_ogonek como gatilho para acentos graves
-    key <TLDE> { [ grave, asciitilde, dead_ogonek, dead_ogonek ] };
+    // AltGr+Grave (TLDE) ativa dead_grave; Shift+AltGr+Grave ativa dead_tilde
+    key <TLDE> { [ grave, asciitilde, dead_grave, dead_tilde ] };
     key <AE01> { [ 1, exclam, exclamdown, onesuperior ] };
     key <AE02> { [ 2, at, NoSymbol, twosuperior ] };
     key <AE03> { [ 3, numbersign, NoSymbol, threesuperior ] };
@@ -68,6 +68,5 @@ xkb_symbols "basic" {
     key <AB10> { [ slash, question, questiondown, NoSymbol ] };
 
     // Barra de Espaço
-    // AltGr+Espaço ativa o dead_horn (usado no XCompose)
-    key <SPCE> { [ space, space, dead_horn, space ] };
+    key <SPCE> { [ space, space, space, space ] };
 };
