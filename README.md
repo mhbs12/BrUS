@@ -4,8 +4,8 @@
 
 ### *O melhor dos dois mundos: layout US com suporte completo ao Português Brasileiro*
 
-[![Windows](https://img.shields.io/badge/Windows-0078D6?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/mhbs12/BrUS/releases)
-[![Linux](https://img.shields.io/badge/Linux-FCC624?style=for-the-badge&logo=linux&logoColor=black)](https://github.com/mhbs12/BrUS)
+[![Windows](https://img.shields.io/badge/Windows-0078D6?style=for-the-badge&logo=windows&logoColor=white)](#instalacao-windows)
+[![Linux](https://img.shields.io/badge/Linux-FCC624?style=for-the-badge&logo=linux&logoColor=black)](#instalacao-linux)
 [![Version](https://img.shields.io/badge/Version-2.0.0-brightgreen?style=for-the-badge)](https://github.com/mhbs12/BrUS)
 [![License](https://img.shields.io/badge/License-MIT-blue?style=for-the-badge)](LICENSE)
 [![Made with ❤️](https://img.shields.io/badge/Made%20with-❤️-red?style=for-the-badge)](https://github.com/mhbs12)
@@ -45,6 +45,8 @@ O **BrUS** é um layout de teclado customizado, focado em usuários de **teclado
 
 ---
 
+<a id="instalacao-windows"></a>
+
 ## 🚀 Instalação no Windows
 
 ### Pré-requisitos
@@ -52,14 +54,24 @@ O **BrUS** é um layout de teclado customizado, focado em usuários de **teclado
 - Windows 10 ou superior
 - Permissões de administrador
 
-### Método 1: Instalador Automático (Recomendado)
+### Método 1: Instalação Automática via PowerShell (Recomendado)
+
+Execute o comando abaixo no **PowerShell**:
+
+```powershell
+irm https://raw.githubusercontent.com/mhbs12/BrUS/main/windows/install.ps1 | iex
+```
+
+O script baixa automaticamente a última release, instala silenciosamente e já ativa o layout no `pt-BR` para uso imediato **sem precisar reiniciar o PC**.
+
+### Método 2: Instalador Manual (Releases)
 
 1. **Baixe** o instalador da [página de releases](https://github.com/mhbs12/BrUS/releases)
 2. **Execute** o arquivo `setup.exe` como administrador
 3. **Reinicie** o computador
 4. **Ative** o layout em `Configurações > Hora e Idioma > Idioma > Opções de idioma`
 
-### Método 2: Compilação Manual
+### Método 3: Compilação Manual
 
 <details>
 <summary>📦 Clique para expandir instruções detalhadas</summary>
@@ -104,6 +116,8 @@ Configurações → Hora e idioma → Idioma e região → Português (Brasil)
 > 💡 **Dica:** Use `Win + Espaço` para alternar rapidamente entre layouts de teclado.
 
 ---
+
+<a id="instalacao-linux"></a>
 
 ## 🐧 Instalação no Linux
 
