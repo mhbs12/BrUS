@@ -31,40 +31,150 @@ function Write-Warn {
     Write-Host "[!] $Message" -ForegroundColor Yellow
 }
 
+function Write-Err {
+    param([string]$Message)
+    Write-Host "[ERRO] $Message" -ForegroundColor Red
+}
+
 function Test-IsAdministrator {
     $identity  = [Security.Principal.WindowsIdentity]::GetCurrent()
     $principal = New-Object Security.Principal.WindowsPrincipal($identity)
     return $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 }
 
-function Invoke-SelfElevate {
-    Write-Step 'Solicitando permissão de Administrador (UAC)...'
-    $shellExe = (Get-Process -Id $PID).Path
-
-    if (-not [string]::IsNullOrWhiteSpace($PSCommandPath) -and (Test-Path -LiteralPath $PSCommandPath)) {
-        $argList = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$PSCommandPath`"")
-    }
-    else {
-        $cmd = "[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12; irm '$ScriptUrl' | iex"
-        $argList = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', $cmd)
-    }
-
-    Start-Process -FilePath $shellExe -Verb RunAs -ArgumentList $argList -Wait
-}
-
 function Select-ReleaseAsset {
     param([Parameter(Mandatory = $true)][array]$Assets)
 
-    $zipAsset = $Assets | Where-Object { $_.name -match '\.zip$' } | Select-Object -First 1
-    if ($zipAsset) { return $zipAsset }
+    $excluded = '(source|src|linux)'
 
-    $msiAsset = $Assets | Where-Object { $_.name -match '\.msi$' } | Select-Object -First 1
+    $winZip = $Assets |
+        Where-Object { $_.name -match '\.zip$' -and $_.name -match '(win|windows|installer|setup)' -and $_.name -notmatch $excluded } |
+        Select-Object -First 1
+    if ($winZip) { return $winZip }
+
+    $msiAsset = $Assets |
+        Where-Object { $_.name -match '\.msi$' -and $_.name -notmatch $excluded } |
+        Select-Object -First 1
     if ($msiAsset) { return $msiAsset }
 
-    $exeAsset = $Assets | Where-Object { $_.name -match '\.exe$' } | Select-Object -First 1
+    $exeAsset = $Assets |
+        Where-Object { $_.name -match '\.exe$' -and $_.name -notmatch $excluded } |
+        Select-Object -First 1
     if ($exeAsset) { return $exeAsset }
 
+    $otherZip = $Assets |
+        Where-Object { $_.name -match '\.zip$' -and $_.name -notmatch $excluded } |
+        Select-Object -First 1
+    if ($otherZip) { return $otherZip }
+
+    $anyZip = $Assets | Where-Object { $_.name -match '\.zip$' } | Select-Object -First 1
+    if ($anyZip) { return $anyZip }
+
     return $null
+}
+
+function Get-MsiLogErrorSummary {
+    param([string]$LogPath)
+
+    if ([string]::IsNullOrWhiteSpace($LogPath) -or -not (Test-Path -LiteralPath $LogPath)) {
+        return $null
+    }
+
+    $lines = Get-Content -LiteralPath $LogPath -ErrorAction SilentlyContinue |
+        Where-Object { $_ -match '(Error \d+:|Return value 3|already exists|MSI \(s\)|Property\(S\):)' } |
+        Where-Object { $_ -match '(Error \d+:|Return value 3|already exists)' } |
+        Select-Object -Last 5
+
+    if ($lines) {
+        return ($lines -join ' | ')
+    }
+    return $null
+}
+
+function Install-MsiPackage {
+    param(
+        [Parameter(Mandatory = $true)][string]$MsiPath,
+        [Parameter(Mandatory = $true)][string]$LogPath
+    )
+
+    $msiArgs = "/i `"$MsiPath`" /qn /norestart /l*v `"$LogPath`""
+    $startParams = @{
+        FilePath     = 'msiexec.exe'
+        ArgumentList = $msiArgs
+        Wait         = $true
+        PassThru     = $true
+    }
+
+    if (-not (Test-IsAdministrator)) {
+        Write-Step 'Solicitando permissão de Administrador (UAC) para instalar o driver do teclado...'
+        $startParams['Verb'] = 'RunAs'
+    }
+
+    try {
+        $proc = Start-Process @startParams
+    }
+    catch [System.ComponentModel.Win32Exception] {
+        if ($_.Exception.NativeErrorCode -eq 1223) {
+            throw 'Instalação cancelada pelo usuário no prompt de permissão (UAC).'
+        }
+        throw
+    }
+
+    if ($proc.ExitCode -in @(0, 3010)) {
+        Write-Ok 'Pacote instalado.'
+        return
+    }
+
+    if ($proc.ExitCode -eq 1638) {
+        Write-Warn 'Uma versão do BrUS já está instalada. Continuando com a ativação...'
+        return
+    }
+
+    $logSummary = Get-MsiLogErrorSummary -LogPath $LogPath
+
+    if ($proc.ExitCode -eq 1603 -and $logSummary -and $logSummary -match 'already exists') {
+        $existingKlid = Find-BrusKlid
+        if ($existingKlid) {
+            Write-Warn "A DLL do BrUS já está instalada no sistema (KLID $existingKlid). Continuando com a ativação..."
+            return
+        }
+    }
+
+    if ($logSummary) {
+        throw "msiexec falhou com código de saída $($proc.ExitCode). Detalhes: $logSummary"
+    }
+    throw "msiexec falhou com código de saída $($proc.ExitCode)."
+}
+
+function Install-ExePackage {
+    param([Parameter(Mandatory = $true)][string]$ExePath)
+
+    $startParams = @{
+        FilePath = $ExePath
+        Wait     = $true
+        PassThru = $true
+    }
+
+    if (-not (Test-IsAdministrator)) {
+        Write-Step 'Solicitando permissão de Administrador (UAC) para executar o instalador...'
+        $startParams['Verb'] = 'RunAs'
+    }
+
+    try {
+        $proc = Start-Process @startParams
+    }
+    catch [System.ComponentModel.Win32Exception] {
+        if ($_.Exception.NativeErrorCode -eq 1223) {
+            throw 'Instalação cancelada pelo usuário no prompt de permissão (UAC).'
+        }
+        throw
+    }
+
+    if ($proc.ExitCode -ne 0) {
+        throw "Instalador falhou com código de saída $($proc.ExitCode)."
+    }
+
+    Write-Ok 'Instalador concluído.'
 }
 
 function Select-MsiFromDirectory {
@@ -98,6 +208,7 @@ function Find-BrusKlid {
             ($_.'Layout Text' -like '*BrUS*') -or
             ($_.'Layout File' -like '*BrUS*')
         } |
+        Sort-Object -Property @{ Expression = { $_.'Layout File' }; Descending = $true }, @{ Expression = { $_.PSChildName }; Descending = $true } |
         Select-Object -First 1
 
     if ($match) {
@@ -115,7 +226,7 @@ function Add-BrusToLanguageList {
 
     if ($null -eq $ptBr) {
         $ptBr = (New-WinUserLanguageList -Language 'pt-BR')[0]
-        $langs.Insert(0, $ptBr)
+        $langs.Add($ptBr)
     }
 
     $existing = @($ptBr.InputMethodTips | Where-Object { $_ -ine $tip })
@@ -183,17 +294,16 @@ namespace BrusNative {
 # ==============================================================================
 # Fluxo principal
 # ==============================================================================
-if (-not (Test-IsAdministrator)) {
-    Invoke-SelfElevate
-    return
-}
+$prevProgress = $ProgressPreference
+$ProgressPreference = 'SilentlyContinue'
 
 [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 
 $tempDir = Join-Path $env:TEMP ("BrUS-install-" + [Guid]::NewGuid().ToString('N'))
-New-Item -ItemType Directory -Path $tempDir -Force | Out-Null
 
 try {
+    New-Item -ItemType Directory -Path $tempDir -Force | Out-Null
+
     Write-Step 'Consultando última release do BrUS no GitHub...'
     $headers = @{ 'User-Agent' = 'BrUS-Windows-Installer' }
     $release = Invoke-RestMethod -Uri $ApiUrl -Headers $headers
@@ -204,7 +314,7 @@ try {
 
     $asset = Select-ReleaseAsset -Assets $release.assets
     if (-not $asset) {
-        throw "Nenhum instalador (.zip, .msi ou .exe) encontrado na release $($release.tag_name)."
+        throw "Nenhum instalador Windows (.zip, .msi ou .exe) encontrado na release $($release.tag_name)."
     }
 
     $downloadPath = Join-Path $tempDir $asset.name
@@ -238,20 +348,13 @@ try {
     }
 
     if ($msiPath) {
+        $msiLog = Join-Path $tempDir 'msi-install.log'
         Write-Step "Instalando pacote MSI silenciosamente ($(Split-Path -Leaf $msiPath))..."
-        $proc = Start-Process -FilePath 'msiexec.exe' -ArgumentList @('/i', "`"$msiPath`"", '/qn', '/norestart') -Wait -PassThru
-        if ($proc.ExitCode -notin @(0, 3010)) {
-            throw "msiexec falhou com código de saída $($proc.ExitCode)."
-        }
-        Write-Ok 'Pacote instalado.'
+        Install-MsiPackage -MsiPath $msiPath -LogPath $msiLog
     }
     elseif ($exePath) {
         Write-Step "Executando instalador ($(Split-Path -Leaf $exePath))..."
-        $proc = Start-Process -FilePath $exePath -Wait -PassThru
-        if ($proc.ExitCode -ne 0) {
-            throw "Instalador falhou com código de saída $($proc.ExitCode)."
-        }
-        Write-Ok 'Instalador concluído.'
+        Install-ExePackage -ExePath $exePath
     }
     else {
         throw 'Não foi possível encontrar um arquivo .msi ou .exe no pacote baixado.'
@@ -276,7 +379,13 @@ try {
     Write-Ok 'BrUS instalado e pronto para uso! Use Win + Espaço para alternar entre layouts.'
     Write-Host 'Obs.: caso algum aplicativo já aberto não reconheça o novo layout na hora, reabra o aplicativo ou faça logout/login.' -ForegroundColor DarkGray
 }
+catch {
+    Write-Host ''
+    Write-Err $_.Exception.Message
+    Write-Host 'Se o erro persistir, abra uma issue em https://github.com/mhbs12/BrUS/issues' -ForegroundColor DarkGray
+}
 finally {
+    $ProgressPreference = $prevProgress
     if (Test-Path -LiteralPath $tempDir) {
         Remove-Item -Path $tempDir -Recurse -Force -ErrorAction SilentlyContinue
     }
