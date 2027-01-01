@@ -13,7 +13,6 @@ $ErrorActionPreference = 'Stop'
 
 $RepoOwner = 'mhbs12'
 $RepoName  = 'BrUS'
-$ScriptUrl = "https://raw.githubusercontent.com/$RepoOwner/$RepoName/main/windows/install.ps1"
 $ApiUrl    = "https://api.github.com/repos/$RepoOwner/$RepoName/releases/latest"
 
 function Write-Step {
@@ -81,7 +80,6 @@ function Get-MsiLogErrorSummary {
     }
 
     $lines = Get-Content -LiteralPath $LogPath -ErrorAction SilentlyContinue |
-        Where-Object { $_ -match '(Error \d+:|Return value 3|already exists|MSI \(s\)|Property\(S\):)' } |
         Where-Object { $_ -match '(Error \d+:|Return value 3|already exists)' } |
         Select-Object -Last 5
 
@@ -91,27 +89,65 @@ function Get-MsiLogErrorSummary {
     return $null
 }
 
-function Install-MsiPackage {
+function Invoke-ElevatedWithCtfRefresh {
     param(
-        [Parameter(Mandatory = $true)][string]$MsiPath,
-        [Parameter(Mandatory = $true)][string]$LogPath
+        [Parameter(Mandatory = $true)][string]$FilePath,
+        [string]$ArgumentList = '',
+        [int[]]$RefreshOnExitCodes = @(0),
+        [string]$PromptMessage = 'Solicitando permissão de Administrador (UAC)...'
     )
 
-    $msiArgs = "/i `"$MsiPath`" /qn /norestart /l*v `"$LogPath`""
-    $startParams = @{
-        FilePath     = 'msiexec.exe'
-        ArgumentList = $msiArgs
-        Wait         = $true
-        PassThru     = $true
-    }
+    Write-Step $PromptMessage
 
-    if (-not (Test-IsAdministrator)) {
-        Write-Step 'Solicitando permissão de Administrador (UAC) para instalar o driver do teclado...'
-        $startParams['Verb'] = 'RunAs'
+    $targetSessionId = [System.Diagnostics.Process]::GetCurrentProcess().SessionId
+    $escapedExe      = $FilePath -replace "'", "''"
+    $escapedArgs     = $ArgumentList -replace "'", "''"
+    $codesLiteral    = ($RefreshOnExitCodes -join ', ')
+
+    $elevatedScript = @"
+`$ErrorActionPreference = 'Stop'
+`$targetExe       = '$escapedExe'
+`$targetArgs      = '$escapedArgs'
+`$targetSessionId = $targetSessionId
+`$refreshCodes    = @($codesLiteral)
+
+`$startParams = @{
+    FilePath = `$targetExe
+    Wait     = `$true
+    PassThru = `$true
+}
+if (-not [string]::IsNullOrWhiteSpace(`$targetArgs)) {
+    `$startParams['ArgumentList'] = `$targetArgs
+}
+
+`$p = Start-Process @startParams
+`$code = if (`$p) { `$p.ExitCode } else { 1 }
+
+if (`$code -in `$refreshCodes) {
+    `$ctfProcs = @(Get-Process -Name 'ctfmon' -ErrorAction SilentlyContinue | Where-Object { `$_.SessionId -eq `$targetSessionId })
+    if (`$ctfProcs.Count -gt 0) {
+        foreach (`$proc in `$ctfProcs) {
+            Stop-Process -Id `$proc.Id -Force -ErrorAction SilentlyContinue
+        }
+        try {
+            Start-ScheduledTask -TaskPath '\Microsoft\Windows\TextServicesFramework\' -TaskName 'MsCtfMonitor' -ErrorAction Stop
+        }
+        catch {
+            if (`$targetSessionId -eq [System.Diagnostics.Process]::GetCurrentProcess().SessionId) {
+                Start-Process -FilePath (Join-Path `$env:SystemRoot 'System32\ctfmon.exe') -ErrorAction SilentlyContinue
+            }
+        }
     }
+}
+
+exit `$code
+"@
+
+    $encoded = [Convert]::ToBase64String([System.Text.Encoding]::Unicode.GetBytes($elevatedScript))
+    $shellExe = (Get-Process -Id $PID).Path
 
     try {
-        $proc = Start-Process @startParams
+        $proc = Start-Process -FilePath $shellExe -Verb RunAs -WindowStyle Hidden -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-EncodedCommand', $encoded) -Wait -PassThru
     }
     catch [System.ComponentModel.Win32Exception] {
         if ($_.Exception.NativeErrorCode -eq 1223) {
@@ -120,19 +156,45 @@ function Install-MsiPackage {
         throw
     }
 
-    if ($proc.ExitCode -in @(0, 3010)) {
+    if ($null -eq $proc) {
+        return 1
+    }
+    return $proc.ExitCode
+}
+
+function Install-MsiPackage {
+    param(
+        [Parameter(Mandatory = $true)][string]$MsiPath,
+        [Parameter(Mandatory = $true)][string]$LogPath
+    )
+
+    $msiArgs = "/i `"$MsiPath`" /qn /norestart /l*v `"$LogPath`""
+
+    if (Test-IsAdministrator) {
+        $proc = Start-Process -FilePath 'msiexec.exe' -ArgumentList $msiArgs -Wait -PassThru
+        $exitCode = if ($proc) { $proc.ExitCode } else { 1 }
+    }
+    else {
+        $exitCode = Invoke-ElevatedWithCtfRefresh `
+            -FilePath 'msiexec.exe' `
+            -ArgumentList $msiArgs `
+            -RefreshOnExitCodes @(0, 3010, 1638) `
+            -PromptMessage 'Solicitando permissão de Administrador (UAC) para instalar o driver do teclado...'
+    }
+
+    if ($exitCode -in @(0, 3010)) {
         Write-Ok 'Pacote instalado.'
         return
     }
 
-    if ($proc.ExitCode -eq 1638) {
+    if ($exitCode -eq 1638) {
         Write-Warn 'Uma versão do BrUS já está instalada. Continuando com a ativação...'
         return
     }
 
     $logSummary = Get-MsiLogErrorSummary -LogPath $LogPath
 
-    if ($proc.ExitCode -eq 1603 -and $logSummary -and $logSummary -match 'already exists') {
+    if ($exitCode -eq 1603 -and $logSummary -and $logSummary -match 'already exists') {
         $existingKlid = Find-BrusKlid
         if ($existingKlid) {
             Write-Warn "A DLL do BrUS já está instalada no sistema (KLID $existingKlid). Continuando com a ativação..."
@@ -141,37 +203,27 @@ function Install-MsiPackage {
     }
 
     if ($logSummary) {
-        throw "msiexec falhou com código de saída $($proc.ExitCode). Detalhes: $logSummary"
+        throw "msiexec falhou com código de saída $exitCode. Detalhes: $logSummary"
     }
-    throw "msiexec falhou com código de saída $($proc.ExitCode)."
+    throw "msiexec falhou com código de saída $exitCode."
 }
 
 function Install-ExePackage {
     param([Parameter(Mandatory = $true)][string]$ExePath)
 
-    $startParams = @{
-        FilePath = $ExePath
-        Wait     = $true
-        PassThru = $true
+    if (Test-IsAdministrator) {
+        $proc = Start-Process -FilePath $ExePath -Wait -PassThru
+        $exitCode = if ($proc) { $proc.ExitCode } else { 1 }
+    }
+    else {
+        $exitCode = Invoke-ElevatedWithCtfRefresh `
+            -FilePath $ExePath `
+            -RefreshOnExitCodes @(0) `
+            -PromptMessage 'Solicitando permissão de Administrador (UAC) para executar o instalador...'
     }
 
-    if (-not (Test-IsAdministrator)) {
-        Write-Step 'Solicitando permissão de Administrador (UAC) para executar o instalador...'
-        $startParams['Verb'] = 'RunAs'
-    }
-
-    try {
-        $proc = Start-Process @startParams
-    }
-    catch [System.ComponentModel.Win32Exception] {
-        if ($_.Exception.NativeErrorCode -eq 1223) {
-            throw 'Instalação cancelada pelo usuário no prompt de permissão (UAC).'
-        }
-        throw
-    }
-
-    if ($proc.ExitCode -ne 0) {
-        throw "Instalador falhou com código de saída $($proc.ExitCode)."
+    if ($exitCode -ne 0) {
+        throw "Instalador falhou com código de saída $exitCode."
     }
 
     Write-Ok 'Instalador concluído.'
@@ -236,20 +288,80 @@ function Add-BrusToLanguageList {
         $ptBr.InputMethodTips.Add($item)
     }
 
-    Set-WinUserLanguageList -LanguageList $langs -Force
+    Set-WinUserLanguageList -LanguageList $langs -Force -WarningAction SilentlyContinue
     Write-Ok "Layout '$tip' adicionado ao idioma pt-BR."
+}
+
+function Restart-InputShell {
+    param([switch]$IncludeCtfmon)
+
+    $sessionId = [System.Diagnostics.Process]::GetCurrentProcess().SessionId
+
+    foreach ($procName in @('TextInputHost', 'InputApp')) {
+        Get-Process -Name $procName -ErrorAction SilentlyContinue |
+            Where-Object { $_.SessionId -eq $sessionId } |
+            Stop-Process -Force -ErrorAction SilentlyContinue
+    }
+
+    if ($IncludeCtfmon) {
+        $ctfProcs = @(Get-Process -Name 'ctfmon' -ErrorAction SilentlyContinue | Where-Object { $_.SessionId -eq $sessionId })
+        if ($ctfProcs.Count -gt 0) {
+            $stoppedCtf = $false
+            foreach ($proc in $ctfProcs) {
+                try {
+                    Stop-Process -Id $proc.Id -Force -ErrorAction Stop
+                    $stoppedCtf = $true
+                }
+                catch {
+                    # Sem permissão para encerrar processo elevado do ctfmon; ignora
+                }
+            }
+
+            if ($stoppedCtf) {
+                try {
+                    Start-ScheduledTask -TaskPath '\Microsoft\Windows\TextServicesFramework\' -TaskName 'MsCtfMonitor' -ErrorAction Stop
+                }
+                catch {
+                    Start-Process -FilePath (Join-Path $env:SystemRoot 'System32\ctfmon.exe') -ErrorAction SilentlyContinue
+                }
+            }
+        }
+    }
+
+    $explorers = @(Get-Process -Name 'explorer' -ErrorAction SilentlyContinue | Where-Object { $_.SessionId -eq $sessionId })
+    if ($explorers.Count -gt 0) {
+        foreach ($proc in $explorers) {
+            Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+        }
+
+        $explorerBack = $false
+        for ($i = 0; $i -lt 12; $i++) {
+            Start-Sleep -Milliseconds 250
+            $running = Get-Process -Name 'explorer' -ErrorAction SilentlyContinue | Where-Object { $_.SessionId -eq $sessionId }
+            if ($running) {
+                $explorerBack = $true
+                break
+            }
+        }
+
+        if (-not $explorerBack) {
+            Start-Process -FilePath 'explorer.exe' -ErrorAction SilentlyContinue
+        }
+
+        Start-Sleep -Milliseconds 1500
+    }
 }
 
 function Enable-KeyboardLayoutNow {
     param([Parameter(Mandatory = $true)][string]$Klid)
 
-    if (-not ('BrusNative.KeyboardApi' -as [type])) {
+    if (-not ('BrusNative.InputApi' -as [type])) {
         Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
 
 namespace BrusNative {
-    public static class KeyboardApi {
+    public static class InputApi {
         public const uint KLF_ACTIVATE      = 0x00000001;
         public const uint KLF_SUBSTITUTE_OK = 0x00000002;
         public const uint KLF_REORDER       = 0x00000008;
@@ -260,6 +372,16 @@ namespace BrusNative {
 
         public static readonly IntPtr HWND_BROADCAST = new IntPtr(0xFFFF);
         public const uint WM_INPUTLANGCHANGEREQUEST  = 0x0050;
+        public const uint WM_SETTINGCHANGE           = 0x001A;
+        public const uint SMTO_ABORTIFHUNG           = 0x0002;
+
+        [DllImport("input.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool InstallLayoutOrTip(string psz, uint dwFlags);
+
+        [DllImport("input.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool SetDefaultLayoutOrTip(string psz, uint dwFlags);
 
         [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
         public static extern IntPtr LoadKeyboardLayout(string pwszKLID, uint Flags);
@@ -271,21 +393,44 @@ namespace BrusNative {
         [DllImport("user32.dll", SetLastError = true)]
         [return: MarshalAs(UnmanagedType.Bool)]
         public static extern bool PostMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        public static extern IntPtr SendMessageTimeout(
+            IntPtr hWnd,
+            uint Msg,
+            UIntPtr wParam,
+            string lParam,
+            uint fuFlags,
+            uint uTimeout,
+            out UIntPtr lpdwResult
+        );
     }
 }
 '@
     }
 
-    $flags = [BrusNative.KeyboardApi]::KLF_ACTIVATE -bor [BrusNative.KeyboardApi]::KLF_SUBSTITUTE_OK -bor [BrusNative.KeyboardApi]::KLF_REORDER
-    $hkl = [BrusNative.KeyboardApi]::LoadKeyboardLayout($Klid, $flags)
+    $tipString = "0x0416:0x$Klid"
+    try {
+        [void][BrusNative.InputApi]::InstallLayoutOrTip($tipString, 0)
+        [void][BrusNative.InputApi]::SetDefaultLayoutOrTip($tipString, 0)
+    }
+    catch {
+        Write-Warn "Não foi possível ativar o layout via input.dll: $($_.Exception.Message)"
+    }
+
+    $flags = [BrusNative.InputApi]::KLF_ACTIVATE -bor [BrusNative.InputApi]::KLF_SUBSTITUTE_OK -bor [BrusNative.InputApi]::KLF_REORDER
+    $hkl = [BrusNative.InputApi]::LoadKeyboardLayout($Klid, $flags)
     if ($hkl -eq [IntPtr]::Zero) {
         Write-Warn "Não foi possível carregar o layout '$Klid' via LoadKeyboardLayout."
         return $false
     }
 
-    $spiFlags = [BrusNative.KeyboardApi]::SPIF_UPDATEINIFILE -bor [BrusNative.KeyboardApi]::SPIF_SENDCHANGE
-    [void][BrusNative.KeyboardApi]::SystemParametersInfo([BrusNative.KeyboardApi]::SPI_SETDEFAULTINPUTLANG, 0, [ref]$hkl, $spiFlags)
-    [void][BrusNative.KeyboardApi]::PostMessage([BrusNative.KeyboardApi]::HWND_BROADCAST, [BrusNative.KeyboardApi]::WM_INPUTLANGCHANGEREQUEST, [IntPtr]::Zero, $hkl)
+    $spiFlags = [BrusNative.InputApi]::SPIF_UPDATEINIFILE -bor [BrusNative.InputApi]::SPIF_SENDCHANGE
+    [void][BrusNative.InputApi]::SystemParametersInfo([BrusNative.InputApi]::SPI_SETDEFAULTINPUTLANG, 0, [ref]$hkl, $spiFlags)
+    [void][BrusNative.InputApi]::PostMessage([BrusNative.InputApi]::HWND_BROADCAST, [BrusNative.InputApi]::WM_INPUTLANGCHANGEREQUEST, [IntPtr]::Zero, $hkl)
+
+    $msgResult = [UIntPtr]::Zero
+    [void][BrusNative.InputApi]::SendMessageTimeout([BrusNative.InputApi]::HWND_BROADCAST, [BrusNative.InputApi]::WM_SETTINGCHANGE, [UIntPtr]::Zero, 'intl', [BrusNative.InputApi]::SMTO_ABORTIFHUNG, 2000, [ref]$msgResult)
 
     Write-Ok "Layout ativado imediatamente na sessão atual (sem reiniciar)."
     return $true
@@ -372,12 +517,15 @@ try {
     Write-Step 'Registrando BrUS na lista de teclados do usuário...'
     Add-BrusToLanguageList -Klid $klid
 
+    Write-Step 'Atualizando barra de tarefas e cache de layouts do Windows (sem reiniciar)...'
+    Restart-InputShell -IncludeCtfmon:(Test-IsAdministrator)
+
     Write-Step 'Ativando layout na sessão atual...'
     [void](Enable-KeyboardLayoutNow -Klid $klid)
 
     Write-Host ''
     Write-Ok 'BrUS instalado e pronto para uso! Use Win + Espaço para alternar entre layouts.'
-    Write-Host 'Obs.: caso algum aplicativo já aberto não reconheça o novo layout na hora, reabra o aplicativo ou faça logout/login.' -ForegroundColor DarkGray
+    Write-Host 'Obs.: a barra de tarefas pode piscar rapidamente durante a atualização do cache. Caso algum aplicativo já aberto não reconheça o layout na hora, reabra o aplicativo.' -ForegroundColor DarkGray
 }
 catch {
     Write-Host ''
