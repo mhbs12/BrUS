@@ -1,4 +1,4 @@
-﻿<#
+<#
 .SYNOPSIS
     Instalador automático do BrUS Keyboard Layout para Windows.
 .DESCRIPTION
